@@ -219,7 +219,7 @@ namespace BalanceAndVarietyRework
                 return;
             }
 
-            if (applied)
+            if (!RuntimeSettings.EnableMMRS3MaxTurnRate || applied)
                 return;
 
             try
@@ -813,6 +813,558 @@ namespace BalanceAndVarietyRework
 
 
     // ========================================================================
+    // External mounted radar lifecycle helper.
+    // Dynamically mounted radars (such as EW-25 Medusa's Radome1 and C-75
+    // Mercator's Radar_CJ1) have attachedUnit == null in their prefabs, so
+    // Radar.Awake() returns early and skips TargetDetector.Awake() as well as
+    // guidedMissiles list allocation.
+    //
+    // This helper restores the missing damage, detachment, and unit-disable
+    // lifecycle subscriptions on any external radar attached via
+    // Radar.AttachToUnit, and remembers the aircraft's built-in nose radar
+    // for fallback when External Radar SARH Support is disabled.
+    // ========================================================================
+    public class ExternalMountedRadarHelper : MonoBehaviour
+    {
+        public Radar Radar { get; private set; }
+        public Unit AttachedUnit { get; private set; }
+        public Radar FallbackRadar { get; private set; }
+        public bool WasActivatedBeforeDisable { get; private set; }
+
+        private UnitPart trackedPart;
+        private Unit trackedUnit;
+        private bool shutdownTriggered;
+
+        public void Setup(Radar mountedRadar, Unit unit, Radar fallbackRadar)
+        {
+            UnsubscribeAll();
+
+            Radar = mountedRadar;
+            AttachedUnit = unit;
+            shutdownTriggered = false;
+            WasActivatedBeforeDisable = false;
+
+            if (fallbackRadar != null && fallbackRadar != mountedRadar)
+                FallbackRadar = fallbackRadar;
+
+            if (mountedRadar == null)
+                return;
+
+            UnitPart part = mountedRadar.part;
+            if (part == null)
+            {
+                part = mountedRadar.GetComponent<UnitPart>();
+                if (part == null)
+                    part = mountedRadar.GetComponentInParent<UnitPart>();
+
+                if (part != null)
+                    mountedRadar.part = part;
+            }
+
+            if (part != null)
+            {
+                trackedPart = part;
+                trackedPart.onApplyDamage += OnPartApplyDamage;
+                trackedPart.OnDetach += OnPartDetached;
+            }
+            else
+            {
+                MissingMemberLog.WarnOnce(
+                    $"ExternalRadar.NoUnitPart|{ObjectNameUtility.GetCleanRootName(mountedRadar.gameObject)}",
+                    $"[External Radar SARH] External radar '{ObjectNameUtility.GetHierarchyPath(mountedRadar.gameObject)}' has no UnitPart component; part destruction hooks cannot be attached.");
+            }
+
+            if (unit != null)
+            {
+                trackedUnit = unit;
+                trackedUnit.onDisableUnit += OnAttachedUnitDisabled;
+            }
+        }
+
+        private void OnPartApplyDamage(UnitPart.OnApplyDamage e)
+        {
+            if (e.detached || e.hitPoints <= 0f)
+                DisableMountedRadar("part destroyed or detached");
+        }
+
+        private void OnPartDetached(UnitPart part)
+        {
+            DisableMountedRadar("part detached");
+        }
+
+        private void OnAttachedUnitDisabled(Unit unit)
+        {
+            if (shutdownTriggered || Radar == null)
+                return;
+
+            shutdownTriggered = true;
+            WasActivatedBeforeDisable = false;
+
+            try
+            {
+                Radar.TargetDetector_OnUnitDisabled(unit);
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("External radar unit-disable shutdown", ex);
+            }
+        }
+
+        private void DisableMountedRadar(string reason)
+        {
+            if (shutdownTriggered || Radar == null)
+                return;
+
+            shutdownTriggered = true;
+            WasActivatedBeforeDisable = Radar.activated;
+
+            try
+            {
+                if (Radar.attachedUnit != null && Radar.attachedUnit.NetworkHQ != null && Radar.shared)
+                    Radar.attachedUnit.NetworkHQ.DeregisterRadar(Radar);
+
+                Radar.DisableTargetDetector();
+            }
+            catch (Exception ex)
+            {
+                Log.Exception($"External radar shutdown ({reason})", ex);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            UnsubscribeAll();
+        }
+
+        private void UnsubscribeAll()
+        {
+            if (trackedPart != null)
+            {
+                trackedPart.onApplyDamage -= OnPartApplyDamage;
+                trackedPart.OnDetach -= OnPartDetached;
+                trackedPart = null;
+            }
+
+            if (trackedUnit != null)
+            {
+                trackedUnit.onDisableUnit -= OnAttachedUnitDisabled;
+                trackedUnit = null;
+            }
+        }
+    }
+
+
+
+    // ========================================================================
+    // External radar attachment patch.
+    // Initializes guidedMissiles on any dynamically attached Radar (preventing
+    // NullReferenceException in AddGuidedMissile / RemoveGuidedMissile /
+    // CheckIsTarget), preserves the aircraft's built-in defaultRadar before
+    // replacement, and wires up part damage/detachment lifecycle hooks.
+    // ========================================================================
+    [HarmonyPatch(typeof(Radar), "AttachToUnit", new Type[] { typeof(Unit) })]
+    public static class ExternalRadarAttachPatch
+    {
+        private static readonly HashSet<string> infoLogKeys = new HashSet<string>();
+
+        public struct AttachState
+        {
+            public Radar FallbackRadar;
+        }
+
+        public static void Prefix(Radar __instance, Unit unit, out AttachState __state)
+        {
+            __state = default;
+
+            if (!RuntimeSettings.Captured || __instance == null)
+                return;
+
+            try
+            {
+                if (__instance.guidedMissiles == null)
+                    __instance.guidedMissiles = new List<Missile>(8);
+
+                if (unit is Aircraft aircraft)
+                {
+                    if (aircraft.defaultRadar == null
+                        && aircraft.radar != null
+                        && aircraft.radar != __instance
+                        && aircraft.radar.GetComponent<ExternalMountedRadarHelper>() == null)
+                    {
+                        aircraft.defaultRadar = aircraft.radar;
+                    }
+
+                    Radar candidateFallback = (aircraft.defaultRadar ?? aircraft.radar) as Radar;
+                    if (candidateFallback != null
+                        && candidateFallback != __instance
+                        && candidateFallback.GetComponent<ExternalMountedRadarHelper>() == null)
+                    {
+                        __state.FallbackRadar = candidateFallback;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("External radar AttachToUnit prefix", ex);
+            }
+        }
+
+        public static void Postfix(Radar __instance, Unit unit, AttachState __state)
+        {
+            if (!RuntimeSettings.Captured || __instance == null)
+                return;
+
+            try
+            {
+                if (__instance.guidedMissiles == null)
+                    __instance.guidedMissiles = new List<Missile>(8);
+
+                ExternalMountedRadarHelper helper = __instance.GetComponent<ExternalMountedRadarHelper>();
+                if (helper == null)
+                    helper = __instance.gameObject.AddComponent<ExternalMountedRadarHelper>();
+
+                helper.Setup(__instance, unit, __state.FallbackRadar);
+
+                string radarName = ObjectNameUtility.RemoveCloneSuffix(__instance.gameObject.name);
+                string unitName = unit != null ? ObjectNameUtility.GetCleanRootName(unit.gameObject) : "<null>";
+                string logKey = $"ExternalRadar.Attached|{radarName}|{unitName}|{RuntimeSettings.EnableExternalRadarSARH}";
+
+                if (infoLogKeys.Add(logKey))
+                {
+                    Log.Info(
+                        $"[External Radar SARH] Prepared external radar '{radarName}' on '{unitName}'. " +
+                        $"SARH external radar support={(RuntimeSettings.EnableExternalRadarSARH ? "enabled" : "disabled (fallback to built-in radar)")}.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("External radar AttachToUnit postfix", ex);
+            }
+        }
+    }
+
+
+
+    // ========================================================================
+    // External radar destruction patch.
+    // When an external mounted radar is destroyed or removed while its
+    // aircraft is still alive, Radar.OnDestroy() calls Aircraft.SetRadar(null)
+    // to revert back to defaultRadar, but Aircraft.SetRadar does not re-arm
+    // defaultRadar. This patch restores the built-in radar's armed state if
+    // the external radar was armed before destruction/removal.
+    // ========================================================================
+    [HarmonyPatch(typeof(Radar), "OnDestroy")]
+    public static class ExternalRadarDestroyPatch
+    {
+        public struct DestroyState
+        {
+            public Aircraft Aircraft;
+            public bool ShouldRestoreFallback;
+        }
+
+        public static void Prefix(Radar __instance, out DestroyState __state)
+        {
+            __state = default;
+
+            if (!RuntimeSettings.Captured || __instance == null)
+                return;
+
+            try
+            {
+                ExternalMountedRadarHelper helper = __instance.GetComponent<ExternalMountedRadarHelper>();
+                if (helper == null)
+                    return;
+
+                Aircraft aircraft = __instance.aircraft ?? (helper.AttachedUnit as Aircraft);
+                if (aircraft == null || aircraft.disabled)
+                    return;
+
+                if (aircraft.radar == __instance && (helper.WasActivatedBeforeDisable || __instance.activated))
+                {
+                    __state.Aircraft = aircraft;
+                    __state.ShouldRestoreFallback = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("External radar OnDestroy prefix", ex);
+            }
+        }
+
+        public static void Postfix(Radar __instance, DestroyState __state)
+        {
+            if (!__state.ShouldRestoreFallback || __state.Aircraft == null || __state.Aircraft.disabled)
+                return;
+
+            try
+            {
+                TargetDetector currentRadar = __state.Aircraft.radar;
+                if (currentRadar != null && currentRadar != __instance && currentRadar.IsOperational())
+                {
+                    currentRadar.activated = true;
+                    Action onSetRadar = Traverse.Create(__state.Aircraft).Field("onSetRadar").GetValue<Action>();
+                    onSetRadar?.Invoke();
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("External radar OnDestroy postfix", ex);
+            }
+        }
+    }
+
+
+
+    // ========================================================================
+    // Preserve built-in defaultRadar during Aircraft.OnStartClient.
+    // Guards against OnStartClient overwriting an already-captured built-in
+    // defaultRadar with an external mounted radar if weapons spawned early.
+    // ========================================================================
+    [HarmonyPatch(typeof(Aircraft), "OnStartClient")]
+    public static class ExternalRadarPreserveDefaultPatch
+    {
+        public static void Prefix(Aircraft __instance, out TargetDetector __state)
+        {
+            __state = null;
+
+            if (!RuntimeSettings.Captured || __instance == null)
+                return;
+
+            if (__instance.defaultRadar != null && __instance.defaultRadar.GetComponent<ExternalMountedRadarHelper>() == null)
+                __state = __instance.defaultRadar;
+        }
+
+        public static void Postfix(Aircraft __instance, TargetDetector __state)
+        {
+            if (__instance == null || __state == null)
+                return;
+
+            if (__instance.defaultRadar == null || __instance.defaultRadar.GetComponent<ExternalMountedRadarHelper>() != null)
+                __instance.defaultRadar = __state;
+        }
+    }
+
+
+
+    // ========================================================================
+    // SARH seeker external radar subscription patch.
+    // When EnableExternalRadarSARH is true, ensures the external radar's
+    // guidedMissiles list is initialized so SARHSeeker.Initialize succeeds.
+    // When EnableExternalRadarSARH is false, temporarily redirects
+    // SARHSeeker.Initialize to subscribe to the aircraft's built-in nose
+    // radar (defaultRadar) instead of the external mounted radar.
+    // ========================================================================
+    [HarmonyPatch(typeof(SARHSeeker), "Initialize", new Type[] { typeof(Unit), typeof(GlobalPosition) })]
+    public static class SARHExternalRadarInitializePatch
+    {
+        public struct SwapState
+        {
+            public Unit OwnerUnit;
+            public TargetDetector OriginalOwnerRadar;
+            public Unit AttachedUnit;
+            public TargetDetector OriginalAttachedRadar;
+            public bool Swapped;
+        }
+
+        public static bool Prefix(SARHSeeker __instance, out SwapState __state)
+        {
+            __state = default;
+
+            if (!RuntimeSettings.Captured || __instance == null || __instance.missile == null)
+                return true;
+
+            try
+            {
+                Unit owner = __instance.missile.owner;
+                if (owner == null || owner.radar == null)
+                    return true;
+
+                Unit attachedUnit = owner.radar.GetAttachedUnit();
+                if (attachedUnit == null)
+                    return true;
+
+                Radar currentRadar = attachedUnit.radar as Radar;
+                if (currentRadar == null)
+                    return true;
+
+                ExternalMountedRadarHelper externalHelper = currentRadar.GetComponent<ExternalMountedRadarHelper>();
+                if (externalHelper == null)
+                {
+                    if (currentRadar.guidedMissiles == null)
+                        currentRadar.guidedMissiles = new List<Missile>(8);
+
+                    return true;
+                }
+
+                if (RuntimeSettings.EnableExternalRadarSARH)
+                {
+                    if (currentRadar.guidedMissiles == null)
+                        currentRadar.guidedMissiles = new List<Missile>(8);
+
+                    return true;
+                }
+
+                // External radar SARH support is disabled: fall back to the
+                // aircraft's built-in nose radar if one exists and is operational.
+                Radar fallbackRadar = externalHelper.FallbackRadar;
+                if (fallbackRadar == null && attachedUnit is Aircraft aircraft)
+                    fallbackRadar = aircraft.defaultRadar as Radar;
+
+                if (fallbackRadar != null && fallbackRadar != currentRadar && fallbackRadar.IsOperational())
+                {
+                    if (fallbackRadar.guidedMissiles == null)
+                        fallbackRadar.guidedMissiles = new List<Missile>(8);
+
+                    __state.OwnerUnit = owner;
+                    __state.OriginalOwnerRadar = owner.radar;
+                    __state.AttachedUnit = attachedUnit;
+                    __state.OriginalAttachedRadar = attachedUnit.radar;
+                    __state.Swapped = true;
+
+                    attachedUnit.radar = fallbackRadar;
+                    if (owner != attachedUnit)
+                        owner.radar = fallbackRadar;
+
+                    return true;
+                }
+
+                string unitName = ObjectNameUtility.GetCleanRootName(attachedUnit.gameObject);
+                MissingMemberLog.WarnOnce(
+                    $"ExternalRadarSARH.NoFallback|{unitName}",
+                    $"[External Radar SARH] External radar SARH support is disabled and '{unitName}' has no operational built-in fallback radar. SARH missile cannot acquire a guiding radar.");
+
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("SARH external radar Initialize prefix", ex);
+                return true;
+            }
+        }
+
+        public static void Finalizer(SwapState __state)
+        {
+            if (!__state.Swapped)
+                return;
+
+            try
+            {
+                if (__state.AttachedUnit != null)
+                    __state.AttachedUnit.radar = __state.OriginalAttachedRadar;
+
+                if (__state.OwnerUnit != null && __state.OwnerUnit != __state.AttachedUnit)
+                    __state.OwnerUnit.radar = __state.OriginalOwnerRadar;
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("SARH external radar Initialize finalizer", ex);
+            }
+        }
+    }
+
+
+
+    // ========================================================================
+    // SARH seeker tracking constraints patch.
+    // Enforces three airborne/external radar constraints that vanilla
+    // SARHSeeker.GetTrackingStrength does not check:
+    //   1. Subscribed radar destroyed or disabled (!IsOperational).
+    //   2. Radar disarmed/turned off (!activated).
+    //   3. Target outside the subscribed radar's gimbal cone (radarCone),
+    //      such as the EW-25 Medusa's 60-degree nose radar cone.
+    //
+    // Ground/ship radars (radarCone = 360) and full-sphere radomes
+    // (radarCone = 180) are unaffected by the gimbal cone check.
+    // ========================================================================
+    [HarmonyPatch(typeof(SARHSeeker), "GetTrackingStrength", new Type[] { typeof(Unit) })]
+    public static class SARHSeekerTrackingConstraintsPatch
+    {
+        public static bool Prefix(SARHSeeker __instance, Unit targetUnit, ref float __result)
+        {
+            if (!RuntimeSettings.Captured || __instance == null)
+                return true;
+
+            try
+            {
+                Radar radarSource = __instance.radarSource;
+                Unit detectorUnit = __instance.detectorUnit;
+                Transform radarSourcePoint = __instance.radarSourcePoint;
+
+                // 1. Guiding radar was destroyed or disabled (e.g. external radome shot off).
+                if (radarSource == null || !radarSource.IsOperational())
+                {
+                    ClearTracking(__instance, ref __result);
+                    return false;
+                }
+
+                // 2. Guiding radar is disarmed / turned off.
+                if (!IsRadarArmed(radarSource, detectorUnit))
+                {
+                    ClearTracking(__instance, ref __result);
+                    return false;
+                }
+
+                // 3. Target is outside the guiding radar's gimbal cone.
+                if (targetUnit != null && targetUnit.transform != null && radarSourcePoint != null)
+                {
+                    float radarCone = radarSource.radarCone;
+                    if (radarCone > 0f && radarCone < 180f)
+                    {
+                        float angle = Vector3.Angle(
+                            targetUnit.transform.position - radarSourcePoint.position,
+                            radarSourcePoint.forward);
+
+                        if (angle > radarCone)
+                        {
+                            ClearTracking(__instance, ref __result);
+                            return false;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("SARH seeker tracking constraints patch", ex);
+            }
+
+            return true;
+        }
+
+        private static bool IsRadarArmed(Radar radarSource, Unit detectorUnit)
+        {
+            if (radarSource.activated)
+                return true;
+
+            // When External Radar SARH Support is disabled, a missile launched from
+            // an aircraft carrying an external radar subscribes to the built-in
+            // defaultRadar (which AttachToUnit deactivated in favor of the external
+            // radar). In that case, follow the aircraft's live radar toggle state.
+            if (detectorUnit is Aircraft aircraft
+                && aircraft.radar != null
+                && aircraft.radar != radarSource
+                && aircraft.defaultRadar == radarSource)
+            {
+                return aircraft.radar.activated;
+            }
+
+            return false;
+        }
+
+        private static void ClearTracking(SARHSeeker seeker, ref float result)
+        {
+            seeker.trackingStrength = 0f;
+            seeker.lastTrackingCheck = 0f;
+
+            if (seeker.missile != null)
+                seeker.missile.SetTarget(null);
+
+            result = 0f;
+        }
+    }
+
+
+
+    // ========================================================================
     // Cruise missile RCS patch.
     // ========================================================================
     [HarmonyPatch(typeof(WeaponManager), "SpawnWeapons")]
@@ -1025,145 +1577,316 @@ namespace BalanceAndVarietyRework
 
 
     // ========================================================================
-    // SAH-46 Chicane proxy gun patch.
-    // Targets the gun object inside the Chicane cockpit turret:
-    //   AttackHelo1/cockpit_R/cockpit_F/turretMount/turret/gun
+    // Demolition Bomb (bomb_demolition) armor properties patch.
+    // Scans loaded bomb_demolition prefabs and Missile instances and applies
+    // all 7 configured ArmorProperties fields.
     // ========================================================================
     [HarmonyPatch(typeof(WeaponManager), "SpawnWeapons")]
-    public static class ProxyGunPatch
+    public static class DemolitionBombArmorPatch
     {
-        private const string AttackHeloRoot = "AttackHelo1";
-        private const string GunChildPath = "cockpit_R/cockpit_F/turretMount/turret/gun";
+        private const string DemolitionBombName = "bomb_demolition";
         private static bool applied;
 
         public static void Postfix(WeaponManager __instance)
         {
             if (!RuntimeSettings.Captured)
             {
-                Log.Error("Chicane proxy gun patch ran before RuntimeSettings.Capture. This patch will be skipped.");
+                Log.Error("Demolition bomb armor patch ran before RuntimeSettings.Capture. This patch will be skipped.");
                 return;
             }
 
-            if (!RuntimeSettings.EnableChicaneProxyGun || applied)
+            if (!RuntimeSettings.EnableDemolitionBombArmor || applied)
                 return;
 
             try
             {
-                applied = TryApplyProxyGun();
+                applied = TryApply();
             }
             catch (Exception ex)
             {
-                Log.Exception("Chicane proxy gun patch", ex);
+                Log.Exception("Demolition bomb armor patch", ex);
             }
         }
 
-        private static bool TryApplyProxyGun()
+        private static bool TryApply()
         {
-            bool foundAnyAircraft = false;
-            bool fixedAny = false;
+            HashSet<Missile> processed = new HashSet<Missile>();
 
-            foreach (WeaponManager weaponManager in Resources.FindObjectsOfTypeAll<WeaponManager>())
+            int bombObjects = 0;
+            int prefabMembers = 0;
+            int prefabChanged = 0;
+            int instanceMembers = 0;
+            int instanceChanged = 0;
+
+            foreach (GameObject gameObject in Resources.FindObjectsOfTypeAll<GameObject>())
             {
-                if (weaponManager?.transform?.root == null)
+                if (gameObject == null)
                     continue;
 
-                string rootName = ObjectNameUtility.RemoveCloneSuffix(weaponManager.transform.root.name);
-                if (!rootName.Contains(AttackHeloRoot))
+                if (!string.Equals(ObjectNameUtility.RemoveCloneSuffix(gameObject.name), DemolitionBombName, StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                foundAnyAircraft = true;
+                bombObjects++;
 
-                Transform gunTransform = weaponManager.transform.root.Find(GunChildPath);
-                if (gunTransform == null)
+                Missile[] missiles = gameObject.GetComponentsInChildren<Missile>(true);
+                if (missiles == null || missiles.Length == 0)
+                    continue;
+
+                GameObject rootObject = gameObject;
+                if (gameObject.transform != null && gameObject.transform.root != null)
+                    rootObject = gameObject.transform.root.gameObject;
+
+                bool isPrefabAsset = ObjectNameUtility.IsPrefabAsset(rootObject);
+
+                foreach (Missile missile in missiles)
                 {
-                    MissingMemberLog.ErrorOnce(
-                        $"ProxyGun.PathMissing|{rootName}",
-                        $"[Proxy Gun] '{rootName}' does not contain gun path '{GunChildPath}'. Expected '{AttackHeloRoot}/{GunChildPath}'.");
-                    continue;
-                }
+                    if (missile == null || missile.gameObject == null)
+                        continue;
 
-                if (TrySetProximityTimer(gunTransform.gameObject))
-                    fixedAny = true;
+                    if (!processed.Add(missile))
+                        continue;
+
+                    if (TryApplyToMissile(missile, out bool wasChanged))
+                    {
+                        if (isPrefabAsset)
+                        {
+                            prefabMembers++;
+                            if (wasChanged) prefabChanged++;
+                        }
+                        else
+                        {
+                            instanceMembers++;
+                            if (wasChanged) instanceChanged++;
+                        }
+                    }
+                }
             }
 
-            if (!foundAnyAircraft)
+            foreach (Missile missile in Resources.FindObjectsOfTypeAll<Missile>())
+            {
+                if (missile == null || missile.gameObject == null)
+                    continue;
+
+                if (!IsDemolitionBomb(missile.gameObject))
+                    continue;
+
+                if (!processed.Add(missile))
+                    continue;
+
+                GameObject rootObject = missile.gameObject;
+                if (missile.transform != null && missile.transform.root != null)
+                    rootObject = missile.transform.root.gameObject;
+
+                bool isPrefabAsset = ObjectNameUtility.IsPrefabAsset(rootObject);
+
+                if (TryApplyToMissile(missile, out bool wasChanged))
+                {
+                    if (isPrefabAsset)
+                    {
+                        prefabMembers++;
+                        if (wasChanged) prefabChanged++;
+                    }
+                    else
+                    {
+                        instanceMembers++;
+                        if (wasChanged) instanceChanged++;
+                    }
+                }
+            }
+
+            if (bombObjects == 0 && processed.Count == 0)
             {
                 MissingMemberLog.WarnOnce(
-                    "ProxyGun.Waiting",
-                    $"[Proxy Gun] No {AttackHeloRoot} WeaponManager found yet. Will retry when another WeaponManager awakens.");
-
+                    "DemolitionBombArmor.Waiting",
+                    "[Demolition Bomb Armor] No bomb_demolition objects or Missile components found yet. Will retry when another WeaponManager awakens.");
                 return false;
             }
 
-            return fixedAny;
-        }
-
-        private static bool TrySetProximityTimer(GameObject gunObject)
-        {
-            if (gunObject == null)
-                return false;
-
-            Component gunComponent = GetGunComponent(gunObject);
-            if (gunComponent == null)
+            if (prefabMembers + instanceMembers == 0)
             {
                 MissingMemberLog.ErrorOnce(
-                    $"ProxyGun.ComponentMissing|{ObjectNameUtility.GetHierarchyPath(gunObject)}",
-                    $"[Proxy Gun] '{ObjectNameUtility.GetHierarchyPath(gunObject)}' has no component named 'Gun'.");
-
+                    "DemolitionBombArmor.NoUsableMember",
+                    $"[Demolition Bomb Armor] Found {bombObjects} bomb_demolition object(s) and {processed.Count} Missile candidate(s), but none had usable 'armorProperties' members.");
                 return false;
             }
 
-            Traverse gunTraverse = Traverse.Create(gunComponent);
-            Traverse field = gunTraverse.Field("proximityTimer");
+            if (prefabMembers == 0)
+            {
+                MissingMemberLog.WarnOnce(
+                    "DemolitionBombArmor.PrefabWaiting",
+                    "[Demolition Bomb Armor] Found bomb_demolition Missile component(s), but no bomb_demolition prefab asset was modified yet. Will retry when another WeaponManager awakens.");
+                return false;
+            }
 
+            if (prefabChanged + instanceChanged > 0)
+            {
+                Log.Info(
+                    $"[Demolition Bomb Armor] Applied ArmorProperties (pierceArmor={RuntimeSettings.DemolitionBombPierceArmor}, " +
+                    $"blastArmor={RuntimeSettings.DemolitionBombBlastArmor}, fireArmor={RuntimeSettings.DemolitionBombFireArmor}, " +
+                    $"pierceTolerance={RuntimeSettings.DemolitionBombPierceTolerance}, blastTolerance={RuntimeSettings.DemolitionBombBlastTolerance}, " +
+                    $"fireTolerance={RuntimeSettings.DemolitionBombFireTolerance}, overpressureLimit={RuntimeSettings.DemolitionBombOverpressureLimit}) " +
+                    $"to {prefabChanged} prefab member(s) and {instanceChanged} active instance member(s).");
+            }
+            else
+            {
+                Log.Info("[Demolition Bomb Armor] bomb_demolition Missile component(s) were already at the configured armor values.");
+            }
+
+            return true;
+        }
+
+        internal static bool IsDemolitionBomb(GameObject obj)
+        {
+            if (obj == null)
+                return false;
+
+            Transform current = obj.transform;
+            while (current != null)
+            {
+                if (string.Equals(ObjectNameUtility.RemoveCloneSuffix(current.gameObject.name), DemolitionBombName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                current = current.parent;
+            }
+
+            return false;
+        }
+
+        internal static bool TryApplyToMissile(Missile missile, out bool changed)
+        {
+            changed = false;
+
+            if (missile == null || missile.gameObject == null)
+                return false;
+
+            string contextPath = ObjectNameUtility.GetHierarchyPath(missile.gameObject);
+            Traverse missileTraverse = Traverse.Create(missile);
+            object armorObj = null;
+
+            Traverse armorField = missileTraverse.Field("armorProperties");
+            if (armorField.FieldExists())
+            {
+                armorObj = armorField.GetValue();
+            }
+            else
+            {
+                Traverse armorProperty = missileTraverse.Property("armorProperties");
+                if (armorProperty.PropertyExists())
+                {
+                    armorObj = armorProperty.GetValue();
+                }
+                else
+                {
+                    MissingMemberLog.ErrorOnce(
+                        "DemolitionBombArmor.armorProperties.Missing",
+                        $"[Demolition Bomb Armor] Missile component on '{contextPath}' is missing field or property 'armorProperties'.");
+                    return false;
+                }
+            }
+
+            if (armorObj == null)
+            {
+                MissingMemberLog.ErrorOnce(
+                    $"DemolitionBombArmor.armorProperties.Null|{contextPath}",
+                    $"[Demolition Bomb Armor] Missile component on '{contextPath}' has a null 'armorProperties' instance.");
+                return false;
+            }
+
+            Traverse armorTraverse = Traverse.Create(armorObj);
+
+            bool ok = true;
+            ok &= TrySetFloatMember(armorTraverse, "pierceArmor", RuntimeSettings.DemolitionBombPierceArmor, contextPath, ref changed);
+            ok &= TrySetFloatMember(armorTraverse, "blastArmor", RuntimeSettings.DemolitionBombBlastArmor, contextPath, ref changed);
+            ok &= TrySetFloatMember(armorTraverse, "fireArmor", RuntimeSettings.DemolitionBombFireArmor, contextPath, ref changed);
+            ok &= TrySetFloatMember(armorTraverse, "pierceTolerance", RuntimeSettings.DemolitionBombPierceTolerance, contextPath, ref changed);
+            ok &= TrySetFloatMember(armorTraverse, "blastTolerance", RuntimeSettings.DemolitionBombBlastTolerance, contextPath, ref changed);
+            ok &= TrySetFloatMember(armorTraverse, "fireTolerance", RuntimeSettings.DemolitionBombFireTolerance, contextPath, ref changed);
+            ok &= TrySetFloatMember(armorTraverse, "overpressureLimit", RuntimeSettings.DemolitionBombOverpressureLimit, contextPath, ref changed);
+
+            return ok;
+        }
+
+        private static bool TrySetFloatMember(Traverse traverse, string memberName, float targetValue, string contextPath, ref bool anyChanged)
+        {
+            Traverse field = traverse.Field(memberName);
             if (field.FieldExists())
             {
-                bool currentValue = field.GetValue<bool>();
-                if (!currentValue)
+                float current = field.GetValue<float>();
+                if (current != targetValue)
                 {
-                    field.SetValue(true);
-                    Log.Info($"[Proxy Gun] Set Gun.proximityTimer=true on '{ObjectNameUtility.GetHierarchyPath(gunObject)}'.");
+                    field.SetValue(targetValue);
+                    anyChanged = true;
                 }
 
                 return true;
             }
 
-            Traverse property = gunTraverse.Property("proximityTimer");
-
+            Traverse property = traverse.Property(memberName);
             if (property.PropertyExists())
             {
-                bool currentValue = property.GetValue<bool>();
-                if (!currentValue)
+                float current = property.GetValue<float>();
+                if (current != targetValue)
                 {
-                    property.SetValue(true);
-                    Log.Info($"[Proxy Gun] Set Gun.proximityTimer=true on '{ObjectNameUtility.GetHierarchyPath(gunObject)}'.");
+                    property.SetValue(targetValue);
+                    anyChanged = true;
                 }
 
                 return true;
             }
 
             MissingMemberLog.ErrorOnce(
-                $"ProxyGun.proximityTimer|{ObjectNameUtility.GetHierarchyPath(gunObject)}",
-                $"[Proxy Gun] The Gun component on '{ObjectNameUtility.GetHierarchyPath(gunObject)}' is missing field or property 'proximityTimer'.");
+                $"DemolitionBombArmor.{memberName}.Missing",
+                $"[Demolition Bomb Armor] ArmorProperties on '{contextPath}' is missing field or property '{memberName}'.");
 
             return false;
         }
+    }
 
-        private static Component GetGunComponent(GameObject gunObject)
+
+
+    // ========================================================================
+    // Demolition Bomb (bomb_demolition) Awake armor patch.
+    // Ensures every spawned Demolition Bomb receives configured ArmorProperties
+    // before Missile.Awake initializes, even if WeaponManager.SpawnWeapons has
+    // not run yet.
+    // ========================================================================
+    [HarmonyPatch(typeof(Missile), "Awake")]
+    public static class DemolitionBombArmorAwakePatch
+    {
+        private static readonly HashSet<string> appliedLogKeys = new HashSet<string>();
+
+        public static void Prefix(Missile __instance)
         {
-            if (gunObject == null)
-                return null;
-
-            foreach (Component component in gunObject.GetComponents<Component>())
+            if (!RuntimeSettings.Captured)
             {
-                if (component == null)
-                    continue;
-
-                if (component.GetType().Name == "Gun")
-                    return component;
+                Log.Error("Demolition bomb armor Awake patch ran before RuntimeSettings.Capture. This patch will be skipped.");
+                return;
             }
 
-            return null;
+            if (!RuntimeSettings.EnableDemolitionBombArmor)
+                return;
+
+            try
+            {
+                if (__instance == null || __instance.gameObject == null)
+                    return;
+
+                if (!DemolitionBombArmorPatch.IsDemolitionBomb(__instance.gameObject))
+                    return;
+
+                if (DemolitionBombArmorPatch.TryApplyToMissile(__instance, out bool changed) && changed)
+                {
+                    string rootName = ObjectNameUtility.GetCleanRootName(__instance.gameObject);
+                    if (appliedLogKeys.Add(rootName))
+                    {
+                        Log.Info($"[Demolition Bomb Armor] Applied configured ArmorProperties to '{rootName}' before Missile.Awake.");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("Demolition bomb armor Awake patch", ex);
+            }
         }
     }
 

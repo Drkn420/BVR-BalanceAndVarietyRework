@@ -467,4 +467,409 @@ namespace BalanceAndVarietyRework
             }
         }
     }
+
+
+
+    // ========================================================================
+    // Cargo weight capacity system.
+    // Overrides HardpointSet.massLimit on configured cargo bays using
+    // startup-cached values. Sub-bays are split equally from the main bay
+    // capacity. Application is event-driven (sceneLoaded + Harmony hooks).
+    // ========================================================================
+    internal static class CargoCapacitySystem
+    {
+        private static bool initialized;
+        private static readonly List<CargoCapacityDefinition> enabledDefinitions = new List<CargoCapacityDefinition>();
+        private static readonly HashSet<string> appliedPrefabRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly HashSet<string> diagnosticLogKeys = new HashSet<string>();
+
+        public static void Initialize(Plugin owner)
+        {
+            if (initialized)
+                return;
+
+            if (owner == null)
+            {
+                Log.Error("CargoCapacitySystem.Initialize was called with a null plugin instance.");
+                return;
+            }
+
+            if (!RuntimeSettings.Captured)
+            {
+                Log.Error("CargoCapacitySystem.Initialize was called before RuntimeSettings.Capture. Cargo weight capacity overrides will not run.");
+                return;
+            }
+
+            enabledDefinitions.Clear();
+            appliedPrefabRoots.Clear();
+
+            foreach (CargoCapacityDefinition definition in CargoCapacityRegistry.Definitions)
+            {
+                if (definition == null)
+                {
+                    Log.Error("CargoCapacityRegistry contains a null definition. This definition will be skipped.");
+                    continue;
+                }
+
+                if (!definition.CachedEnabled)
+                    continue;
+
+                if (string.IsNullOrEmpty(definition.ExactAircraftRootName))
+                {
+                    Log.Error($"Cargo capacity definition [{definition.Section}] {definition.CapacityKey} is missing ExactAircraftRootName. This definition will be skipped.");
+                    continue;
+                }
+
+                enabledDefinitions.Add(definition);
+            }
+
+            initialized = true;
+
+            if (enabledDefinitions.Count == 0)
+            {
+                Log.Info("Cargo weight capacity overrides are disabled.");
+                return;
+            }
+
+            SceneManager.sceneLoaded += OnSceneLoaded;
+
+            Scene activeScene = SceneManager.GetActiveScene();
+            if (activeScene.IsValid())
+                ApplyAll($"Active scene '{activeScene.name}' at initialization");
+
+            Log.Info("Cargo weight capacity system initialized using startup-cached config values. Application is event-driven and does not poll.");
+        }
+
+        public static void Shutdown()
+        {
+            if (!initialized)
+                return;
+
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+            initialized = false;
+        }
+
+        public static void NotifyWeaponManager(WeaponManager weaponManager, string context)
+        {
+            if (!initialized)
+            {
+                MissingMemberLog.ErrorOnce(
+                    "CargoCapacity.SystemNotInitialized",
+                    $"[Cargo Capacity] NotifyWeaponManager ({context}) was called before CargoCapacitySystem.Initialize.");
+                return;
+            }
+
+            if (enabledDefinitions.Count == 0)
+                return;
+
+            try
+            {
+                bool aircraftMatched;
+                int baysMatched;
+                int baysAdjusted;
+                TryApply(weaponManager, out aircraftMatched, out baysMatched, out baysAdjusted);
+            }
+            catch (Exception ex)
+            {
+                Log.Exception($"Cargo weight capacity ({context})", ex);
+            }
+        }
+
+        private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+        {
+            if (!initialized || !scene.IsValid() || enabledDefinitions.Count == 0)
+                return;
+
+            if (scene.name == "MainMenu" || !AllEnabledPrefabsApplied())
+                ApplyAll($"Scene '{scene.name}' loaded");
+        }
+
+        private static bool AllEnabledPrefabsApplied()
+        {
+            foreach (CargoCapacityDefinition definition in enabledDefinitions)
+            {
+                if (!appliedPrefabRoots.Contains(definition.ExactAircraftRootName))
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static void ApplyAll(string reason)
+        {
+            if (!initialized || enabledDefinitions.Count == 0)
+                return;
+
+            try
+            {
+                int weaponManagersScanned = 0;
+                int matchedAircraft = 0;
+                int totalBaysMatched = 0;
+                int totalBaysAdjusted = 0;
+
+                foreach (WeaponManager weaponManager in Resources.FindObjectsOfTypeAll<WeaponManager>())
+                {
+                    if (weaponManager == null)
+                        continue;
+
+                    weaponManagersScanned++;
+
+                    bool aircraftMatched;
+                    int baysMatched;
+                    int baysAdjusted;
+
+                    if (!TryApply(weaponManager, out aircraftMatched, out baysMatched, out baysAdjusted))
+                        continue;
+
+                    if (aircraftMatched)
+                        matchedAircraft++;
+
+                    totalBaysMatched += baysMatched;
+                    totalBaysAdjusted += baysAdjusted;
+                }
+
+                if (weaponManagersScanned == 0)
+                {
+                    MissingMemberLog.WarnOnce(
+                        "CargoCapacity.NoWeaponManagersWaiting",
+                        $"[Cargo Capacity] No WeaponManager instances were found during cargo capacity sweep. Reason='{reason}'. Will retry on a later scene load.");
+                    return;
+                }
+
+                if (matchedAircraft > 0)
+                {
+                    string logKey = $"CargoCapacity.Sweep|{reason}";
+                    if (diagnosticLogKeys.Add(logKey))
+                    {
+                        Log.Info(
+                            $"[Cargo Capacity] Completed cargo capacity sweep. " +
+                            $"WeaponManagers scanned={weaponManagersScanned}, matched aircraft={matchedAircraft}, " +
+                            $"bay(s) matched={totalBaysMatched}, adjusted={totalBaysAdjusted}. Reason='{reason}'.");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Exception($"Cargo weight capacity ({reason})", ex);
+            }
+        }
+
+        private static bool TryApply(WeaponManager weaponManager, out bool aircraftMatched, out int baysMatched, out int baysAdjusted)
+        {
+            aircraftMatched = false;
+            baysMatched = 0;
+            baysAdjusted = 0;
+
+            if (weaponManager == null || weaponManager.transform == null)
+                return false;
+
+            GameObject rootObj = weaponManager.transform.root != null
+                ? weaponManager.transform.root.gameObject
+                : weaponManager.gameObject;
+
+            string rootName = ObjectNameUtility.GetCleanRootName(rootObj);
+            if (string.IsNullOrEmpty(rootName))
+                return false;
+
+            CargoCapacityDefinition matchedDefinition = null;
+
+            foreach (CargoCapacityDefinition definition in enabledDefinitions)
+            {
+                if (string.Equals(definition.ExactAircraftRootName, rootName, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedDefinition = definition;
+                    break;
+                }
+            }
+
+            if (matchedDefinition == null)
+                return false;
+
+            aircraftMatched = true;
+
+            if (weaponManager.hardpointSets == null)
+            {
+                MissingMemberLog.ErrorOnce(
+                    $"CargoCapacity.HardpointSetsNull|{rootName}",
+                    $"[Cargo Capacity] WeaponManager on '{rootName}' has null hardpointSets.");
+                return true;
+            }
+
+            bool mainMatched;
+            bool mainAdjusted;
+            TryApplyHardpointSetMassLimit(
+                weaponManager,
+                rootName,
+                matchedDefinition.MainCargoHardpointSetIndex,
+                matchedDefinition.CachedMainBayMassLimit,
+                "main",
+                out mainMatched,
+                out mainAdjusted);
+
+            if (mainMatched) baysMatched++;
+            if (mainAdjusted) baysAdjusted++;
+
+            int subBayCount = matchedDefinition.SubCargoHardpointSetIndices != null
+                ? matchedDefinition.SubCargoHardpointSetIndices.Length
+                : 0;
+
+            float splitLimit = 0f;
+
+            if (subBayCount > 0)
+            {
+                splitLimit = matchedDefinition.CachedMainBayMassLimit / subBayCount;
+
+                foreach (int subSetIndex in matchedDefinition.SubCargoHardpointSetIndices)
+                {
+                    bool subMatched;
+                    bool subAdjusted;
+                    TryApplyHardpointSetMassLimit(
+                        weaponManager,
+                        rootName,
+                        subSetIndex,
+                        splitLimit,
+                        "sub",
+                        out subMatched,
+                        out subAdjusted);
+
+                    if (subMatched) baysMatched++;
+                    if (subAdjusted) baysAdjusted++;
+                }
+            }
+
+            bool isPrefabAsset = ObjectNameUtility.IsPrefabAsset(rootObj);
+            int expectedBayCount = 1 + subBayCount;
+
+            if (baysMatched == expectedBayCount && isPrefabAsset)
+                appliedPrefabRoots.Add(matchedDefinition.ExactAircraftRootName);
+
+            if (baysAdjusted > 0)
+            {
+                string kind = isPrefabAsset ? "prefab" : "instance";
+                string logKey = $"CargoCapacity.Applied|{rootName}|{kind}";
+
+                if (diagnosticLogKeys.Add(logKey))
+                {
+                    if (subBayCount > 0)
+                    {
+                        Log.Info(
+                            $"[Cargo Capacity] Set '{rootName}' ({kind}) main cargo bay massLimit={matchedDefinition.CachedMainBayMassLimit} kg " +
+                            $"and {subBayCount} sub-bay(s) massLimit={splitLimit} kg each.");
+                    }
+                    else
+                    {
+                        Log.Info(
+                            $"[Cargo Capacity] Set '{rootName}' ({kind}) main cargo bay massLimit={matchedDefinition.CachedMainBayMassLimit} kg.");
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private static void TryApplyHardpointSetMassLimit(
+            WeaponManager weaponManager,
+            string rootName,
+            int setIndex,
+            float desiredMassLimit,
+            string bayRole,
+            out bool matched,
+            out bool adjusted)
+        {
+            matched = false;
+            adjusted = false;
+
+            if (setIndex < 0 || setIndex >= weaponManager.hardpointSets.Length)
+            {
+                MissingMemberLog.ErrorOnce(
+                    $"CargoCapacity.HardpointOutOfRange|{rootName}|{setIndex}",
+                    $"[Cargo Capacity] {bayRole} cargo bay hardpoint set {setIndex} on '{rootName}' is out of range. Count={weaponManager.hardpointSets.Length}.");
+                return;
+            }
+
+            HardpointSet set = weaponManager.hardpointSets[setIndex];
+            if (set == null)
+            {
+                MissingMemberLog.ErrorOnce(
+                    $"CargoCapacity.HardpointNull|{rootName}|{setIndex}",
+                    $"[Cargo Capacity] {bayRole} cargo bay hardpoint set {setIndex} on '{rootName}' is null.");
+                return;
+            }
+
+            bool hasCargoOption = set.weaponOptions != null && set.weaponOptions.Any(opt => opt != null && opt.Cargo);
+            if (!hasCargoOption)
+            {
+                MissingMemberLog.ErrorOnce(
+                    $"CargoCapacity.NotCargoBay|{rootName}|{setIndex}",
+                    $"[Cargo Capacity] Hardpoint set {setIndex} ('{set.name}') on '{rootName}' has no WeaponMount option with Cargo=true. Verify hardpoint set indices.");
+                return;
+            }
+
+            matched = true;
+
+            if (set.massLimit != desiredMassLimit)
+            {
+                set.massLimit = desiredMassLimit;
+                adjusted = true;
+            }
+        }
+    }
+
+
+
+    // ========================================================================
+    // Cargo weight capacity Harmony hooks.
+    // Ensures live instances and prefabs have updated HardpointSet.massLimit
+    // before UnitCargo.SetLimits and WeaponChecker.VetLoadout evaluate limits.
+    // ========================================================================
+    [HarmonyPatch(typeof(WeaponManager), "SpawnWeapons")]
+    public static class CargoCapacitySpawnPatch
+    {
+        public static void Prefix(WeaponManager __instance)
+        {
+            if (!RuntimeSettings.Captured)
+            {
+                Log.Error("Cargo weight capacity SpawnWeapons patch ran before RuntimeSettings.Capture. This patch will be skipped.");
+                return;
+            }
+
+            try
+            {
+                CargoCapacitySystem.NotifyWeaponManager(__instance, "SpawnWeapons");
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("Cargo weight capacity SpawnWeapons patch", ex);
+            }
+        }
+    }
+
+
+
+    [HarmonyPatch(typeof(WeaponChecker), "VetLoadout")]
+    public static class CargoCapacityVetLoadoutPatch
+    {
+        public static void Prefix(AircraftDefinition definition)
+        {
+            if (!RuntimeSettings.Captured)
+            {
+                Log.Error("Cargo weight capacity VetLoadout patch ran before RuntimeSettings.Capture. This patch will be skipped.");
+                return;
+            }
+
+            try
+            {
+                if (definition == null || definition.unitPrefab == null)
+                    return;
+
+                WeaponManager wm = definition.unitPrefab.GetComponent<WeaponManager>();
+                if (wm != null)
+                    CargoCapacitySystem.NotifyWeaponManager(wm, "VetLoadout");
+            }
+            catch (Exception ex)
+            {
+                Log.Exception("Cargo weight capacity VetLoadout patch", ex);
+            }
+        }
+    }
 }

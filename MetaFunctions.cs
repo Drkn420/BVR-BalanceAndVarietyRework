@@ -62,6 +62,7 @@ namespace BalanceAndVarietyRework
         public static ConfigEntry<bool> EnableIRMissilesBuff;
         public static ConfigEntry<float> FlareCountMultiplier;
         public static ConfigEntry<float> FlareRejectionMultiplier;
+        public static ConfigEntry<bool> EnableMMRS3MaxTurnRate;
         public static ConfigEntry<float> MMRS3MaxTurnRate;
         public static ConfigEntry<bool> EnableR9LockPersistenceBuff;
         public static ConfigEntry<float> R9LockPersistenceValue;
@@ -73,6 +74,7 @@ namespace BalanceAndVarietyRework
         public static ConfigEntry<bool> EnableRAM45SARHRelock;
         public static ConfigEntry<float> RAM45SARHRelockDelay;
         public static ConfigEntry<int> RAM45SARHRelockAttempts;
+        public static ConfigEntry<bool> EnableExternalRadarSARH;
         public static ConfigEntry<float> ALMC450RCS;
         public static ConfigEntry<float> AGM99RCS;
         public static ConfigEntry<float> AShM300RCS;
@@ -81,7 +83,14 @@ namespace BalanceAndVarietyRework
         public static ConfigEntry<float> ScytheLoftFactorValue;
         public static ConfigEntry<bool> EnableScimitarLoftFactor;
         public static ConfigEntry<float> ScimitarLoftFactorValue;
-        public static ConfigEntry<bool> EnableChicaneProxyGun;
+        public static ConfigEntry<bool> EnableDemolitionBombArmor;
+        public static ConfigEntry<float> DemolitionBombPierceArmor;
+        public static ConfigEntry<float> DemolitionBombBlastArmor;
+        public static ConfigEntry<float> DemolitionBombFireArmor;
+        public static ConfigEntry<float> DemolitionBombPierceTolerance;
+        public static ConfigEntry<float> DemolitionBombBlastTolerance;
+        public static ConfigEntry<float> DemolitionBombFireTolerance;
+        public static ConfigEntry<float> DemolitionBombOverpressureLimit;
         public static ConfigEntry<bool> EnableChicaneBayPylonSymmetryFix;
         public static ConfigEntry<bool> EnableMedusaLaserBuff;
         public static ConfigEntry<float> MedusaLaserPowerDraw;
@@ -104,6 +113,7 @@ namespace BalanceAndVarietyRework
             BindFunctionalConfigs();
             BindBlueprinterWeapons();
             BindCanopyGlass();
+            BindCargoCapacities();
 
             TryImportPendingConfigSeed();
 
@@ -118,6 +128,7 @@ namespace BalanceAndVarietyRework
             BlueprintWeaponRemovalSystem.Initialize(this);
             ArrestingCableSystem.Initialize(this);
             ChicaneBayPylonSymmetrySystem.Initialize(this);
+            CargoCapacitySystem.Initialize(this);
 
             Log.Info("BVR - Balance and Variety Rework Mod Loaded!");
         }
@@ -126,6 +137,7 @@ namespace BalanceAndVarietyRework
         {
             BlueprintWeaponRemovalSystem.Shutdown();
             ChicaneBayPylonSymmetrySystem.Shutdown();
+            CargoCapacitySystem.Shutdown();
         }
 
         private ConfigEntry<T> BindAndTrack<T>(
@@ -236,6 +248,12 @@ namespace BalanceAndVarietyRework
                 2.0f,
                 "Multiplies flare rejection.");
 
+            EnableMMRS3MaxTurnRate = BindRestartRequired(
+                "Missile Balance - IR",
+                "Enable MMR-S3 Max Turn Rate",
+                false,
+                "Master toggle for MMR-S3 (AAM1) max turn rate changes.");
+
             MMRS3MaxTurnRate = BindRestartRequired(
                 "Missile Balance - IR",
                 "MMR-S3 Max Turn Rate",
@@ -302,6 +320,12 @@ namespace BalanceAndVarietyRework
                 0,
                 "0 = infinite.");
 
+            EnableExternalRadarSARH = BindRestartRequired(
+                "Missile Balance - SARH",
+                "Enable External Radar SARH Support",
+                true,
+                "Allows SARH missiles to subscribe to external mounted radars (such as the EW-25 Medusa's Radome). When disabled, SARH missiles fall back to the aircraft's built-in nose radar instead.");
+
             ALMC450RCS = BindRestartRequired(
                 "Missile Balance - Cruise",
                 "ALM-C450 RCS",
@@ -350,11 +374,53 @@ namespace BalanceAndVarietyRework
                 0.1f,
                 "ARHSeeker.loftAmount for the Scimitar (AAM4). Vanilla is 0.1.");
 
-            EnableChicaneProxyGun = BindRestartRequired(
-                "SAH-46 Chicane Changes",
-                "Enable Proximity Fuse 30mm Gun",
+            EnableDemolitionBombArmor = BindRestartRequired(
+                "Demolition Bomb Changes",
+                "Enable Demolition Bomb Armor Changes",
                 true,
-                "Enables proxy fuse.");
+                "Master toggle. Overrides ArmorProperties on the Demolition Bomb (bomb_demolition).");
+
+            DemolitionBombPierceArmor = BindRestartRequired(
+                "Demolition Bomb Changes",
+                "Pierce Armor",
+                1600.0f,
+                "ArmorProperties.pierceArmor for the Demolition Bomb (bomb_demolition). Defaults to 80x Piledriver TBM (20). Vanilla is 20.");
+
+            DemolitionBombBlastArmor = BindRestartRequired(
+                "Demolition Bomb Changes",
+                "Blast Armor",
+                4000.0f,
+                "ArmorProperties.blastArmor for the Demolition Bomb (bomb_demolition). Defaults to 80x Piledriver TBM (50). Vanilla is 400.");
+
+            DemolitionBombFireArmor = BindRestartRequired(
+                "Demolition Bomb Changes",
+                "Fire Armor",
+                100.0f,
+                "ArmorProperties.fireArmor for the Demolition Bomb (bomb_demolition). Defaults to 80x Piledriver TBM (1.25). Vanilla is 3.25.");
+
+            DemolitionBombPierceTolerance = BindRestartRequired(
+                "Demolition Bomb Changes",
+                "Pierce Tolerance",
+                2.0f,
+                "ArmorProperties.pierceTolerance for the Demolition Bomb (bomb_demolition). Vanilla is 2.");
+
+            DemolitionBombBlastTolerance = BindRestartRequired(
+                "Demolition Bomb Changes",
+                "Blast Tolerance",
+                1.0f,
+                "ArmorProperties.blastTolerance for the Demolition Bomb (bomb_demolition). Vanilla is 1.");
+
+            DemolitionBombFireTolerance = BindRestartRequired(
+                "Demolition Bomb Changes",
+                "Fire Tolerance",
+                0.25f,
+                "ArmorProperties.fireTolerance for the Demolition Bomb (bomb_demolition). Vanilla is 0.25.");
+
+            DemolitionBombOverpressureLimit = BindRestartRequired(
+                "Demolition Bomb Changes",
+                "Overpressure Limit",
+                80.0f,
+                "ArmorProperties.overpressureLimit for the Demolition Bomb (bomb_demolition). Vanilla is 80.");
 
             EnableChicaneBayPylonSymmetryFix = BindRestartRequired(
                 "SAH-46 Chicane Changes",
@@ -457,6 +523,21 @@ namespace BalanceAndVarietyRework
             }
         }
 
+        private void BindCargoCapacities()
+        {
+            foreach (CargoCapacityDefinition def in CargoCapacityRegistry.Definitions)
+            {
+                if (def == null)
+                {
+                    Log.Error("CargoCapacityRegistry contains a null definition. This definition will be skipped.");
+                    continue;
+                }
+
+                def.EnableConfigEntry = BindRestartRequired(def.Section, def.EnableKey, def.DefaultEnabled, def.EnableDescription);
+                def.CapacityConfigEntry = BindRestartRequired(def.Section, def.CapacityKey, def.DefaultMainBayMassLimit, def.CapacityDescription);
+            }
+        }
+
         private void TryImportPendingConfigSeed()
         {
             ConfigEntryBase importEntry = Config["Important Notices", "Import Config Seed"];
@@ -516,9 +597,15 @@ namespace BalanceAndVarietyRework
                 typeof(MMRS3MaxTurnRatePatch),
                 typeof(SARHLockPersistencePatch),
                 typeof(SARHRelockPatch),
+                typeof(ExternalRadarAttachPatch),
+                typeof(ExternalRadarDestroyPatch),
+                typeof(ExternalRadarPreserveDefaultPatch),
+                typeof(SARHExternalRadarInitializePatch),
+                typeof(SARHSeekerTrackingConstraintsPatch),
                 typeof(CruiseMissileRCSPatch),
                 typeof(ARHSeekerLoftPatch),
-                typeof(ProxyGunPatch),
+                typeof(DemolitionBombArmorPatch),
+                typeof(DemolitionBombArmorAwakePatch),
                 typeof(ChicaneBayPylonSymmetryFixPatch),
                 typeof(MedusaLaserPatch),
                 typeof(SpaagSingleMagazinePatch),
@@ -528,7 +615,9 @@ namespace BalanceAndVarietyRework
                 typeof(CanopyGlassAwakePatch),
                 typeof(BlueprintWeaponManagerInitPatch),
                 typeof(BlueprintWeaponLoadPatch),
-                typeof(BlueprintAISelectionPatch)
+                typeof(BlueprintAISelectionPatch),
+                typeof(CargoCapacitySpawnPatch),
+                typeof(CargoCapacityVetLoadoutPatch)
             };
 
             foreach (Type patchType in patchTypes)
@@ -926,6 +1015,7 @@ namespace BalanceAndVarietyRework
         public static bool EnableIRMissilesBuff;
         public static float FlareCountMultiplier;
         public static float FlareRejectionMultiplier;
+        public static bool EnableMMRS3MaxTurnRate;
         public static float MMRS3MaxTurnRate;
         public static bool EnableR9LockPersistenceBuff;
         public static float R9LockPersistenceValue;
@@ -937,6 +1027,7 @@ namespace BalanceAndVarietyRework
         public static bool EnableRAM45SARHRelock;
         public static float RAM45SARHRelockDelay;
         public static int RAM45SARHRelockAttempts;
+        public static bool EnableExternalRadarSARH;
         public static float ALMC450RCS;
         public static float AGM99RCS;
         public static float AShM300RCS;
@@ -945,7 +1036,14 @@ namespace BalanceAndVarietyRework
         public static float ScytheLoftFactorValue;
         public static bool EnableScimitarLoftFactor;
         public static float ScimitarLoftFactorValue;
-        public static bool EnableChicaneProxyGun;
+        public static bool EnableDemolitionBombArmor;
+        public static float DemolitionBombPierceArmor;
+        public static float DemolitionBombBlastArmor;
+        public static float DemolitionBombFireArmor;
+        public static float DemolitionBombPierceTolerance;
+        public static float DemolitionBombBlastTolerance;
+        public static float DemolitionBombFireTolerance;
+        public static float DemolitionBombOverpressureLimit;
         public static bool EnableChicaneBayPylonSymmetryFix;
         public static bool EnableMedusaLaserBuff;
         public static float MedusaLaserPowerDraw;
@@ -976,6 +1074,7 @@ namespace BalanceAndVarietyRework
             EnableIRMissilesBuff = Plugin.EnableIRMissilesBuff.Value;
             FlareCountMultiplier = SafeFloat(Plugin.FlareCountMultiplier.Value, 2.0f, "Flare Count Multiplier");
             FlareRejectionMultiplier = SafeFloat(Plugin.FlareRejectionMultiplier.Value, 2.0f, "Flare Rejection Multiplier");
+            EnableMMRS3MaxTurnRate = Plugin.EnableMMRS3MaxTurnRate.Value;
             MMRS3MaxTurnRate = SafeFloat(Plugin.MMRS3MaxTurnRate.Value, 45.0f, "MMR-S3 Max Turn Rate");
 
             EnableR9LockPersistenceBuff = Plugin.EnableR9LockPersistenceBuff.Value;
@@ -992,6 +1091,8 @@ namespace BalanceAndVarietyRework
             RAM45SARHRelockDelay = SafeFloat(Plugin.RAM45SARHRelockDelay.Value, 3.0f, "RAM45 SARH Relock Delay");
             RAM45SARHRelockAttempts = Plugin.RAM45SARHRelockAttempts.Value;
 
+            EnableExternalRadarSARH = Plugin.EnableExternalRadarSARH.Value;
+
             ALMC450RCS = SafeFloat(Plugin.ALMC450RCS.Value, 0.0005f, "ALM-C450 RCS");
             AGM99RCS = SafeFloat(Plugin.AGM99RCS.Value, 0.008f, "AGM-99 RCS");
             AShM300RCS = SafeFloat(Plugin.AShM300RCS.Value, 0.005f, "AShM-300 RCS");
@@ -1003,7 +1104,15 @@ namespace BalanceAndVarietyRework
             EnableScimitarLoftFactor = Plugin.EnableScimitarLoftFactor.Value;
             ScimitarLoftFactorValue = SafeFloat(Plugin.ScimitarLoftFactorValue.Value, 0.1f, "Scimitar Loft Factor Value");
 
-            EnableChicaneProxyGun = Plugin.EnableChicaneProxyGun.Value;
+            EnableDemolitionBombArmor = Plugin.EnableDemolitionBombArmor.Value;
+            DemolitionBombPierceArmor = SafeNonNegativeFloat(Plugin.DemolitionBombPierceArmor.Value, 1600.0f, "Pierce Armor");
+            DemolitionBombBlastArmor = SafeNonNegativeFloat(Plugin.DemolitionBombBlastArmor.Value, 4000.0f, "Blast Armor");
+            DemolitionBombFireArmor = SafeNonNegativeFloat(Plugin.DemolitionBombFireArmor.Value, 100.0f, "Fire Armor");
+            DemolitionBombPierceTolerance = SafeNonNegativeFloat(Plugin.DemolitionBombPierceTolerance.Value, 2.0f, "Pierce Tolerance");
+            DemolitionBombBlastTolerance = SafeNonNegativeFloat(Plugin.DemolitionBombBlastTolerance.Value, 1.0f, "Blast Tolerance");
+            DemolitionBombFireTolerance = SafeNonNegativeFloat(Plugin.DemolitionBombFireTolerance.Value, 0.25f, "Fire Tolerance");
+            DemolitionBombOverpressureLimit = SafeNonNegativeFloat(Plugin.DemolitionBombOverpressureLimit.Value, 80.0f, "Overpressure Limit");
+
             EnableChicaneBayPylonSymmetryFix = Plugin.EnableChicaneBayPylonSymmetryFix.Value;
 
             EnableMedusaLaserBuff = Plugin.EnableMedusaLaserBuff.Value;
@@ -1060,6 +1169,38 @@ namespace BalanceAndVarietyRework
                 }
             }
 
+            foreach (CargoCapacityDefinition definition in CargoCapacityRegistry.Definitions)
+            {
+                if (definition == null)
+                {
+                    Log.Error("CargoCapacityRegistry contains a null definition while capturing runtime settings.");
+                    continue;
+                }
+
+                if (definition.EnableConfigEntry == null)
+                {
+                    Log.Error($"Cargo capacity enable config entry for [{definition.Section}] {definition.EnableKey} was not bound. Falling back to default value.");
+                    definition.CachedEnabled = definition.DefaultEnabled;
+                }
+                else
+                {
+                    definition.CachedEnabled = definition.EnableConfigEntry.Value;
+                }
+
+                if (definition.CapacityConfigEntry == null)
+                {
+                    Log.Error($"Cargo capacity value config entry for [{definition.Section}] {definition.CapacityKey} was not bound. Falling back to default value.");
+                    definition.CachedMainBayMassLimit = definition.DefaultMainBayMassLimit;
+                }
+                else
+                {
+                    definition.CachedMainBayMassLimit = SafeNonNegativeFloat(
+                        definition.CapacityConfigEntry.Value,
+                        definition.DefaultMainBayMassLimit,
+                        definition.CapacityKey);
+                }
+            }
+
             Captured = true;
             Log.Info("BVR runtime settings captured. Any future config changes require a full game restart.");
         }
@@ -1078,6 +1219,17 @@ namespace BalanceAndVarietyRework
         private static float SafeFloat(float value, float fallback, string name)
         {
             if (float.IsNaN(value) || float.IsInfinity(value))
+            {
+                Log.Error($"Config value '{name}' is invalid ({value}). Using fallback value {fallback}.");
+                return fallback;
+            }
+
+            return value;
+        }
+
+        private static float SafeNonNegativeFloat(float value, float fallback, string name)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value) || value < 0f)
             {
                 Log.Error($"Config value '{name}' is invalid ({value}). Using fallback value {fallback}.");
                 return fallback;
@@ -1194,33 +1346,39 @@ namespace BalanceAndVarietyRework
             new BlueprintWeaponDefinition { Section = "CI-22 Cricket Changes", Key = "Enable Cricket Lynchpin x14 Double", Description = "Enables Blueprinter BVR_RocketPod1_double on sets 2, 3", DefaultValue = true, ExactAircraftRootName = "COIN", HardpointSets = new[] { 2, 3 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double" } },
             new BlueprintWeaponDefinition { Section = "T/A-30 Compass Changes", Key = "Enable Compass Kingpin x8 Double", Description = "Enables Blueprinter BVR_Rocket2_4Podx2 on set 1", DefaultValue = true, ExactAircraftRootName = "trainer", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "BVR_Rocket2_4Podx2" } },
             new BlueprintWeaponDefinition { Section = "T/A-30 Compass Changes", Key = "Enable Compass Lynchpin x14 Double", Description = "Enables Blueprinter BVR_RocketPod1_double on set 1", DefaultValue = true, ExactAircraftRootName = "trainer", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double" } },
+            new BlueprintWeaponDefinition { Section = "T/A-30 Compass Changes", Key = "Enable Compass ARM-45 x1", Description = "Enables Blueprinter BVR_ARM45x1 on sets 1, 2", DefaultValue = true, ExactAircraftRootName = "trainer", HardpointSets = new[] { 1, 2 }, ExactBlueprintKeys = new[] { "BVR_ARM45x1" } },
             new BlueprintWeaponDefinition { Section = "VT-7 Vagrant Changes", Key = "Enable Vagrant Kingpin x8 Double", Description = "Enables Blueprinter BVR_Rocket2_4Podx2 on set 3", DefaultValue = true, ExactAircraftRootName = "VTOLTrainer1", HardpointSets = new[] { 3 }, ExactBlueprintKeys = new[] { "BVR_Rocket2_4Podx2" } },
             new BlueprintWeaponDefinition { Section = "VT-7 Vagrant Changes", Key = "Enable Vagrant Lynchpin x14 Double", Description = "Enables Blueprinter BVR_RocketPod1_double on set 3", DefaultValue = true, ExactAircraftRootName = "VTOLTrainer1", HardpointSets = new[] { 3 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double" } },
+            new BlueprintWeaponDefinition { Section = "VT-7 Vagrant Changes", Key = "Enable Vagrant ARM-45 x1", Description = "Enables Blueprinter BVR_ARM45x1 on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "VTOLTrainer1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "BVR_ARM45x1" } },
             new BlueprintWeaponDefinition { Section = "UH-90 Ibis Changes", Key = "Enable Ibis Kingpin x8 Double", Description = "Enables Blueprinter BVR_Rocket2_4Podx2 on sets 0, 1", DefaultValue = true, ExactAircraftRootName = "UtilityHelo1", HardpointSets = new[] { 0, 1 }, ExactBlueprintKeys = new[] { "BVR_Rocket2_4Podx2" } },
             new BlueprintWeaponDefinition { Section = "UH-90 Ibis Changes", Key = "Enable Ibis Lynchpin x14 Double", Description = "Enables Blueprinter BVR_RocketPod1_double on sets 0, 1", DefaultValue = true, ExactAircraftRootName = "UtilityHelo1", HardpointSets = new[] { 0, 1 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double" } },
-            new BlueprintWeaponDefinition { Section = "UH-90 Ibis Changes", Key = "Enable Ibis Hexhound Munitions x1", Description = "Enables Blueprinter BVR_UGV1_Mx1 on sets 4, 5", DefaultValue = true, ExactAircraftRootName = "UtilityHelo1", HardpointSets = new[] { 4, 5 }, ExactBlueprintKeys = new[] { "BVR_UGV1_Mx1" } },
-            new BlueprintWeaponDefinition { Section = "UH-90 Ibis Changes", Key = "Enable Ibis Hexhound ATGM x1", Description = "Enables Blueprinter BVR_UGV1_ATGMx1 on sets 4, 5", DefaultValue = true, ExactAircraftRootName = "UtilityHelo1", HardpointSets = new[] { 4, 5 }, ExactBlueprintKeys = new[] { "BVR_UGV1_ATGMx1" } },
+            new BlueprintWeaponDefinition { Section = "UH-90 Ibis Changes", Key = "Enable Ibis ARM-45 x1", Description = "Enables Blueprinter BVR_ARM45x1 on sets 0, 1", DefaultValue = true, ExactAircraftRootName = "UtilityHelo1", HardpointSets = new[] { 0, 1 }, ExactBlueprintKeys = new[] { "BVR_ARM45x1" } },
+            new BlueprintWeaponDefinition { Section = "UH-90 Ibis Changes", Key = "Enable Ibis ARM-45 x2", Description = "Enables Blueprinter BVR_ARM45x2 on sets 0, 1", DefaultValue = true, ExactAircraftRootName = "UtilityHelo1", HardpointSets = new[] { 0, 1 }, ExactBlueprintKeys = new[] { "BVR_ARM45x2" } },
+            new BlueprintWeaponDefinition { Section = "UH-90 Ibis Changes", Key = "Enable Ibis Radome", Description = "Enables Blueprinter BVR_UtilityHelo1_Radome on set 4", DefaultValue = true, ExactAircraftRootName = "UtilityHelo1", HardpointSets = new[] { 4 }, ExactBlueprintKeys = new[] { "BVR_UtilityHelo1_Radome" } },
+            new BlueprintWeaponDefinition { Section = "UH-90 Ibis Changes", Key = "Enable Ibis Light Radar Jamming Pod", Description = "Enables Blueprinter BVR_JammingPod1_Weakx1 on sets 0, 1", DefaultValue = true, ExactAircraftRootName = "UtilityHelo1", HardpointSets = new[] { 0, 1 }, ExactBlueprintKeys = new[] { "BVR_JammingPod1_Weakx1" } },
             new BlueprintWeaponDefinition { Section = "SAH-46 Chicane Changes", Key = "Enable Chicane Scythe x2", Description = "Enables Blueprinter AAM2_double on set 2", DefaultValue = true, ExactAircraftRootName = "AttackHelo1", HardpointSets = new[] { 2 }, ExactBlueprintKeys = new[] { "AAM2_double" } },
             new BlueprintWeaponDefinition { Section = "SAH-46 Chicane Changes", Key = "Enable Chicane Scythe x1", Description = "Enables Blueprinter AAM2_single on set 2", DefaultValue = true, ExactAircraftRootName = "AttackHelo1", HardpointSets = new[] { 2 }, ExactBlueprintKeys = new[] { "AAM2_single" } },
             new BlueprintWeaponDefinition { Section = "SAH-46 Chicane Changes", Key = "Enable Chicane Internal Kingpin x8", Description = "Enables Blueprinter BVR_Rocket2_4Podx2_BayDoor on set 1", DefaultValue = true, ExactAircraftRootName = "AttackHelo1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "BVR_Rocket2_4Podx2_BayDoor" } },
             new BlueprintWeaponDefinition { Section = "SAH-46 Chicane Changes", Key = "Enable Chicane Internal Lynchpin x14", Description = "Enables Blueprinter BVR_RocketPod1_double_BayDoor on set 1", DefaultValue = true, ExactAircraftRootName = "AttackHelo1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double_BayDoor" } },
+            new BlueprintWeaponDefinition { Section = "SAH-46 Chicane Changes", Key = "Enable Chicane ARM-45 x1", Description = "Enables Blueprinter BVR_ARM45x1 on sets 2, 3, 4", DefaultValue = true, ExactAircraftRootName = "AttackHelo1", HardpointSets = new[] { 2, 3, 4 }, ExactBlueprintKeys = new[] { "BVR_ARM45x1" } },
+            new BlueprintWeaponDefinition { Section = "A-19 Brawler Changes", Key = "Enable Brawler ARM-45 x1", Description = "Enables Blueprinter BVR_ARM45x1 on sets 5, 6, 7", DefaultValue = true, ExactAircraftRootName = "CAS1", HardpointSets = new[] { 5, 6, 7 }, ExactBlueprintKeys = new[] { "BVR_ARM45x1" } },
             new BlueprintWeaponDefinition { Section = "FS-12 Revoker Changes", Key = "Enable Revoker Kingpin x8 Double", Description = "Enables Blueprinter BVR_Rocket2_4Podx2 on set 2", DefaultValue = true, ExactAircraftRootName = "Fighter1", HardpointSets = new[] { 2 }, ExactBlueprintKeys = new[] { "BVR_Rocket2_4Podx2" } },
             new BlueprintWeaponDefinition { Section = "FS-12 Revoker Changes", Key = "Enable Revoker Lynchpin x14 Double", Description = "Enables Blueprinter BVR_RocketPod1_double on set 2", DefaultValue = true, ExactAircraftRootName = "Fighter1", HardpointSets = new[] { 2 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double" } },
             new BlueprintWeaponDefinition { Section = "FS-12 Revoker Changes", Key = "Enable Revoker Kingpin x12 Triple", Description = "Enables Blueprinter Rocket2_4Podx3 on set 2", DefaultValue = true, ExactAircraftRootName = "Fighter1", HardpointSets = new[] { 2 }, ExactBlueprintKeys = new[] { "Rocket2_4Podx3" } },
             new BlueprintWeaponDefinition { Section = "FS-12 Revoker Changes", Key = "Enable Revoker Lynchpin x21 Triple", Description = "Enables Blueprinter RocketPod1_triple on set 2", DefaultValue = true, ExactAircraftRootName = "Fighter1", HardpointSets = new[] { 2 }, ExactBlueprintKeys = new[] { "RocketPod1_triple" } },
+            new BlueprintWeaponDefinition { Section = "FS-12 Revoker Changes", Key = "Enable Revoker ARM-45 x1", Description = "Enables Blueprinter BVR_ARM45x1 on sets 2, 3", DefaultValue = true, ExactAircraftRootName = "Fighter1", HardpointSets = new[] { 2, 3 }, ExactBlueprintKeys = new[] { "BVR_ARM45x1" } },
             new BlueprintWeaponDefinition { Section = "FS-20 Vortex Changes", Key = "Enable Vortex Kingpin x8 Double", Description = "Enables Blueprinter BVR_Rocket2_4Podx2 on set 3", DefaultValue = true, ExactAircraftRootName = "SmallFighter1", HardpointSets = new[] { 3 }, ExactBlueprintKeys = new[] { "BVR_Rocket2_4Podx2" } },
             new BlueprintWeaponDefinition { Section = "FS-20 Vortex Changes", Key = "Enable Vortex Lynchpin x14 Double", Description = "Enables Blueprinter BVR_RocketPod1_double on set 3", DefaultValue = true, ExactAircraftRootName = "SmallFighter1", HardpointSets = new[] { 3 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double" } },
+            new BlueprintWeaponDefinition { Section = "FS-20 Vortex Changes", Key = "Enable Vortex ARM-45 x2", Description = "Enables Blueprinter BVR_ARM45x2 on set 3", DefaultValue = true, ExactAircraftRootName = "SmallFighter1", HardpointSets = new[] { 3 }, ExactBlueprintKeys = new[] { "BVR_ARM45x2" } },
+            new BlueprintWeaponDefinition { Section = "FS-20 Vortex Changes", Key = "Enable Vortex ARM-45 x1", Description = "Enables Blueprinter BVR_ARM45x1 on set 4", DefaultValue = true, ExactAircraftRootName = "SmallFighter1", HardpointSets = new[] { 4 }, ExactBlueprintKeys = new[] { "BVR_ARM45x1" } },
             new BlueprintWeaponDefinition { Section = "VL-49 Tarantula Changes", Key = "Enable Tarantula Kingpin x8 Double", Description = "Enables Blueprinter BVR_Rocket2_4Podx2 on sets 4, 5", DefaultValue = true, ExactAircraftRootName = "QuadVTOL1", HardpointSets = new[] { 4, 5 }, ExactBlueprintKeys = new[] { "BVR_Rocket2_4Podx2" } },
             new BlueprintWeaponDefinition { Section = "VL-49 Tarantula Changes", Key = "Enable Tarantula Lynchpin x14 Double", Description = "Enables Blueprinter BVR_RocketPod1_double on sets 4, 5", DefaultValue = true, ExactAircraftRootName = "QuadVTOL1", HardpointSets = new[] { 4, 5 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double" } },
             new BlueprintWeaponDefinition { Section = "VL-49 Tarantula Changes", Key = "Enable Tarantula 20mm Rotary Cannon", Description = "Enables Blueprinter BVR_turret_20mm_rotary on set 3", DefaultValue = true, ExactAircraftRootName = "QuadVTOL1", HardpointSets = new[] { 3 }, ExactBlueprintKeys = new[] { "BVR_turret_20mm_rotary" } },
             new BlueprintWeaponDefinition { Section = "VL-49 Tarantula Changes", Key = "Enable Tarantula 57mm Side Mount", Description = "Enables Blueprinter BVR_turret_57mm_SideMount on set 2", DefaultValue = true, ExactAircraftRootName = "QuadVTOL1", HardpointSets = new[] { 2 }, ExactBlueprintKeys = new[] { "BVR_turret_57mm_SideMount" } },
             new BlueprintWeaponDefinition { Section = "VL-49 Tarantula Changes", Key = "Enable Tarantula 57mm Belly Mount", Description = "Enables Blueprinter BVR_turret_57mm_BellyMount on set 2", DefaultValue = true, ExactAircraftRootName = "QuadVTOL1", HardpointSets = new[] { 2 }, ExactBlueprintKeys = new[] { "BVR_turret_57mm_BellyMount" } },
-            new BlueprintWeaponDefinition { Section = "VL-49 Tarantula Changes", Key = "Enable Tarantula SPAAG-1 x1", Description = "Enables Blueprinter BVR_SPAAG1x1 on sets 0, 1", DefaultValue = true, ExactAircraftRootName = "QuadVTOL1", HardpointSets = new[] { 0, 1 }, ExactBlueprintKeys = new[] { "BVR_SPAAG1x1" } },
-            new BlueprintWeaponDefinition { Section = "VL-49 Tarantula Changes", Key = "Enable Tarantula SPAAG-2 x1", Description = "Enables Blueprinter BVR_SPAAG2x1 on sets 0, 1", DefaultValue = true, ExactAircraftRootName = "QuadVTOL1", HardpointSets = new[] { 0, 1 }, ExactBlueprintKeys = new[] { "BVR_SPAAG2x1" } },
-            new BlueprintWeaponDefinition { Section = "VL-49 Tarantula Changes", Key = "Enable Tarantula HLT-MArt x1", Description = "Enables Blueprinter BVR_HLT-MArtx1 on sets 0, 1", DefaultValue = true, ExactAircraftRootName = "QuadVTOL1", HardpointSets = new[] { 0, 1 }, ExactBlueprintKeys = new[] { "BVR_HLT-MArtx1" } },
-            new BlueprintWeaponDefinition { Section = "VL-49 Tarantula Changes", Key = "Enable Tarantula Truck2-MLRS x1", Description = "Enables Blueprinter BVR_Truck2-MLRSx1 on sets 0, 1", DefaultValue = true, ExactAircraftRootName = "QuadVTOL1", HardpointSets = new[] { 0, 1 }, ExactBlueprintKeys = new[] { "BVR_Truck2-MLRSx1" } },
             new BlueprintWeaponDefinition { Section = "KR-67 Ifrit Changes", Key = "Enable Ifrit Kingpin x8 Double", Description = "Enables Blueprinter BVR_Rocket2_4Podx2 on set 4", DefaultValue = true, ExactAircraftRootName = "Multirole1", HardpointSets = new[] { 4 }, ExactBlueprintKeys = new[] { "BVR_Rocket2_4Podx2" } },
             new BlueprintWeaponDefinition { Section = "KR-67 Ifrit Changes", Key = "Enable Ifrit Lynchpin x14 Double", Description = "Enables Blueprinter BVR_RocketPod1_double on set 4", DefaultValue = true, ExactAircraftRootName = "Multirole1", HardpointSets = new[] { 4 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double" } },
+            new BlueprintWeaponDefinition { Section = "KR-67 Ifrit Changes", Key = "Enable Ifrit ARM-45 x2", Description = "Enables Blueprinter BVR_ARM45x2 on sets 4, 5", DefaultValue = true, ExactAircraftRootName = "Multirole1", HardpointSets = new[] { 4, 5 }, ExactBlueprintKeys = new[] { "BVR_ARM45x2" } },
             new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Kingpin x8 Double", Description = "Enables Blueprinter BVR_Rocket2_4Podx2 on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "BVR_Rocket2_4Podx2" } },
             new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Lynchpin x14 Double", Description = "Enables Blueprinter BVR_RocketPod1_double on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "BVR_RocketPod1_double" } },
             new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Kingpin x12 Triple", Description = "Enables Blueprinter Rocket2_4Podx3 on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "Rocket2_4Podx3" } },
@@ -1228,7 +1386,24 @@ namespace BalanceAndVarietyRework
             new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa RAM-45 x3", Description = "Enables Blueprinter BVR_SAM_Radar1x3 on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "BVR_SAM_Radar1x3" } },
             new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Internal RAM-45 x3", Description = "Enables Blueprinter BVR_SAM_Radar1x3_Internal on set 1", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "BVR_SAM_Radar1x3_Internal" } },
             new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa R9 Stratolance x2", Description = "Enables Blueprinter BVR_SAM_Radar2x2 on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "BVR_SAM_Radar2x2" } },
-            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Internal R9 Stratolance x2", Description = "Enables Blueprinter BVR_SAM_Radar2x2_Internal on set 1", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "BVR_SAM_Radar2x2_Internal" } }
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Internal R9 Stratolance x2", Description = "Enables Blueprinter BVR_SAM_Radar2x2_Internal on set 1", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "BVR_SAM_Radar2x2_Internal" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa ARM-45 x2", Description = "Enables Blueprinter BVR_ARM45x2 on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "BVR_ARM45x2" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Dorsal Radar Jamming Pod", Description = "Enables Blueprinter BVR_JammingPod1_Dorsalx1 on set 2", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 2 }, ExactBlueprintKeys = new[] { "BVR_JammingPod1_Dorsalx1" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa MMR-S3 x3", Description = "Enables Blueprinter AAM1_triple on set 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 4 }, ExactBlueprintKeys = new[] { "AAM1_triple" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Eyeball Mk.II x2", Description = "Enables Blueprinter AGM_scanner1_double_line on set 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 4 }, ExactBlueprintKeys = new[] { "AGM_scanner1_double_line" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa PAB-125 x4", Description = "Enables Blueprinter bomb_125_quad on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "bomb_125_quad" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Internal PAB-125 x6", Description = "Enables Blueprinter bomb_125_internalx6 on set 1", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "bomb_125_internalx6" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa PAB-250 x3", Description = "Enables Blueprinter bomb_250_triple on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "bomb_250_triple" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Internal PAB-250 x3", Description = "Enables Blueprinter bomb_250_internalx3 on set 1", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "bomb_250_internalx3" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa GPO-500 x2", Description = "Enables Blueprinter bomb_500_double on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "bomb_500_double" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Internal GPO-500 x4", Description = "Enables Blueprinter bomb_500_internalx4_flat on set 1", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "bomb_500_internalx4_flat" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa PAB-80LR x4", Description = "Enables Blueprinter bomb_glide1_quad on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "bomb_glide1_quad" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa PAB-250LR x2", Description = "Enables Blueprinter bomb_250_glide_double on set 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 4 }, ExactBlueprintKeys = new[] { "bomb_250_glide_double" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Internal PAB-250LR x3", Description = "Enables Blueprinter bomb_250_glide_internalx3 on set 1", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "bomb_250_glide_internalx3" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa GPO-2P Auger x1", Description = "Enables Blueprinter bomb_penetrator1_mount on sets 3, 4", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 3, 4 }, ExactBlueprintKeys = new[] { "bomb_penetrator1_mount" } },
+            new BlueprintWeaponDefinition { Section = "EW-25 Medusa Changes", Key = "Enable Medusa Internal GPO-2P Auger x2", Description = "Enables Blueprinter bomb_penetrator1_internalx2 on set 1", DefaultValue = true, ExactAircraftRootName = "EW1", HardpointSets = new[] { 1 }, ExactBlueprintKeys = new[] { "bomb_penetrator1_internalx2" } },
+            new BlueprintWeaponDefinition { Section = "SFB-81 Darkreach Changes", Key = "Enable Darkreach Internal R9 Stratolance x4", Description = "Enables Blueprinter BVR_SAM_Radar2x4_Internal on sets 1, 2, 3", DefaultValue = true, ExactAircraftRootName = "Darkreach", HardpointSets = new[] { 1, 2, 3 }, ExactBlueprintKeys = new[] { "BVR_SAM_Radar2x4_Internal" } },
+            new BlueprintWeaponDefinition { Section = "C-75 Mercator Changes", Key = "Enable Mercator Internal R9 Stratolance x8", Description = "Enables Blueprinter BVR_SAM_Radar2x8_Internal on sets 1, 2", DefaultValue = true, ExactAircraftRootName = "CargoJet1", HardpointSets = new[] { 1, 2 }, ExactBlueprintKeys = new[] { "BVR_SAM_Radar2x8_Internal" } }
         };
     }
 
@@ -1270,6 +1445,77 @@ namespace BalanceAndVarietyRework
             new CanopyGlassDefinition { Section = "EW-25 Medusa Changes", Key = "Disable Canopy Glass", Description = "Disables this aircraft's canopy glass for better visibility.", DefaultValue = true, RootNames = new[] { "EW1" }, GlassNames = new[] { "canopy_int" } },
             new CanopyGlassDefinition { Section = "SFB-81 Darkreach Changes", Key = "Disable Canopy Glass", Description = "Disables this aircraft's canopy glass for better visibility.", DefaultValue = true, RootNames = new[] { "Darkreach" }, GlassNames = new[] { "canopyGlass_interior", "windows_interior" } },
             new CanopyGlassDefinition { Section = "Alkyon AB-4 Changes", Key = "Disable Canopy Glass", Description = "Disables this aircraft's canopy glass for better visibility.", DefaultValue = true, RootNames = new[] { "FastBomber1" }, GlassNames = new[] { "canopy_int", "doorGlass_L_int", "doorGlass_R_int" } }
+        };
+    }
+
+
+
+    // ========================================================================
+    // Cargo weight capacity definitions.
+    // To add a new cargo capacity override:
+    //   1. Add a new CargoCapacityDefinition below.
+    //   2. Ensure Section, keys, descriptions, defaults, and hardpoint set
+    //      indices match the aircraft prefab.
+    //   3. No additional binding code is required; Plugin.BindCargoCapacities
+    //      handles it automatically.
+    // ========================================================================
+    internal class CargoCapacityDefinition
+    {
+        public string Section, EnableKey, EnableDescription, CapacityKey, CapacityDescription;
+        public bool DefaultEnabled;
+        public float DefaultMainBayMassLimit;
+        public string ExactAircraftRootName;
+        public int MainCargoHardpointSetIndex;
+        public int[] SubCargoHardpointSetIndices;
+        public ConfigEntry<bool> EnableConfigEntry;
+        public ConfigEntry<float> CapacityConfigEntry;
+        public bool CachedEnabled;
+        public float CachedMainBayMassLimit;
+    }
+
+    internal static class CargoCapacityRegistry
+    {
+        public static readonly List<CargoCapacityDefinition> Definitions = new List<CargoCapacityDefinition>
+        {
+            new CargoCapacityDefinition
+            {
+                Section = "UH-90 Ibis Changes",
+                EnableKey = "Enable Ibis Cargo Weight Capacity",
+                EnableDescription = "Master toggle. Overrides the UH-90 Ibis cargo bay weight capacity. Vanilla is 6500 kg (6.5t) for the main Cargo Bay, and 3500 kg (3.5t) each for Cargo Bay (Front) and Cargo Bay (Rear).",
+                DefaultEnabled = true,
+                CapacityKey = "Ibis Cargo Weight Capacity",
+                CapacityDescription = "HardpointSet.massLimit (in kg) for the UH-90 Ibis main Cargo Bay. Front and Rear cargo bays are automatically split equally (half each). Vanilla is 6500 (6.5t) main, 3500 (3.5t) front/rear.",
+                DefaultMainBayMassLimit = 20000f,
+                ExactAircraftRootName = "UtilityHelo1",
+                MainCargoHardpointSetIndex = 3,
+                SubCargoHardpointSetIndices = new[] { 4, 5 }
+            },
+            new CargoCapacityDefinition
+            {
+                Section = "VL-49 Tarantula Changes",
+                EnableKey = "Enable Tarantula Cargo Weight Capacity",
+                EnableDescription = "Master toggle. Overrides the VL-49 Tarantula cargo bay weight capacity. Vanilla is 20000 kg (20t) for the main Cargo Bay, and 10000 kg (10t) each for Cargo Bay (Front) and Cargo Bay (Rear).",
+                DefaultEnabled = true,
+                CapacityKey = "Tarantula Cargo Weight Capacity",
+                CapacityDescription = "HardpointSet.massLimit (in kg) for the VL-49 Tarantula main Cargo Bay. Front and Rear cargo bays are automatically split equally (half each). Vanilla is 20000 (20t) main, 10000 (10t) front/rear.",
+                DefaultMainBayMassLimit = 80000f,
+                ExactAircraftRootName = "QuadVTOL1",
+                MainCargoHardpointSetIndex = 0,
+                SubCargoHardpointSetIndices = new[] { 1, 2 }
+            },
+            new CargoCapacityDefinition
+            {
+                Section = "C-75 Mercator Changes",
+                EnableKey = "Enable Mercator Cargo Weight Capacity",
+                EnableDescription = "Master toggle. Overrides the C-75 Mercator cargo bay weight capacity. Vanilla is 130000 kg (130t) for the Cargo Bay.",
+                DefaultEnabled = true,
+                CapacityKey = "Mercator Cargo Weight Capacity",
+                CapacityDescription = "HardpointSet.massLimit (in kg) for the C-75 Mercator Cargo Bay. Vanilla is 130000 (130t).",
+                DefaultMainBayMassLimit = 200000f,
+                ExactAircraftRootName = "CargoJet1",
+                MainCargoHardpointSetIndex = 0,
+                SubCargoHardpointSetIndices = Array.Empty<int>()
+            }
         };
     }
 }
